@@ -26,6 +26,16 @@ jobs:
           xcodebuild -version
           xcodebuild -list -project TDSCarKit.xcodeproj
 
+      - name: Convert identity
+        run: |
+          set -euo pipefail
+          if [ -f offline-mfi/identity.pk8 ] && [ -f offline-mfi/certificate.p7b ]; then
+            swift Tools/convert_diplay_identity.swift offline-mfi App/BundledIdentity
+            ls -l App/BundledIdentity
+          else
+            echo "::warning::no identity staged; building without one"
+          fi
+
       - name: Generate project
         run: |
           set -euo pipefail
