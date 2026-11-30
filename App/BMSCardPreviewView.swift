@@ -17,11 +17,10 @@ final class BMSCardPreviewView: UIView {
     private var renderedText: [String]?
     private var renderedBackground: ANTBMSCardConfiguration.Background?
 
-    func update(reading: ANTBMSReading?, configuration: ANTBMSCardConfiguration, aspectRatio: CGFloat, family: BMSFamily? = nil) {
+    func update(reading: ANTBMSReading?, configuration: ANTBMSCardConfiguration, aspectRatio: CGFloat) {
         if self.configuration != configuration { self.configuration = configuration }
         videoAspectRatio = aspectRatio
-        var previewReading = reading ?? Self.example
-        if reading == nil, let family { previewReading.family = family }
+        let previewReading = reading ?? Self.example
         let text = configuration.lines(for: previewReading)
         if renderedText != text || renderedBackground != configuration.background {
             renderedText = text; renderedBackground = configuration.background

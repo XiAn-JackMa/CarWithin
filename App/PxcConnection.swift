@@ -40,10 +40,7 @@ final class PxcConnection: @unchecked Sendable {
     }
 
     private let localIP: String
-    private var targetIP: String
-    private var probePort: UInt16 = Port.probe
-    private var discoveryPackage: String?
-    private let discoversEasyConn: Bool
+    private let targetIP: String
     private let phone: TailingPhoneInfo
     private let dashboard: String
     private let identityProvider: () throws -> TailingIdentity
@@ -59,23 +56,28 @@ final class PxcConnection: @unchecked Sendable {
     private var configured = false
     private var mediaStarted = false
     private var frameRequested = false
-    private var negotiated = MediaSize(width: 800, height: 384, fps: 30)
+    /// 仪表第一次来拉帧时记一条：有了它才能分清「仪表没在拉」还是「拉了但没画面」。
+    private var loggedFramePull = false
+    private var negotiated = MediaSize(width: 800, height: 386, fps: 30)
+    /// 仪表配置解析不出来时的兜底尺寸：由机型预设给出（5 寸 800×386，6.2 寸 1024×516）。
+    private let fallbackSize: MediaSize
     private var framesSent = 0
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
+         fallbackSize: MediaSize = MediaSize(width: 800, height: 386, fps: 30),
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
-         discoversEasyConn: Bool = false,
          log: @escaping (String) -> Void) {
-        self.discoversEasyConn = discoversEasyConn
         self.localIP = localIP
         self.targetIP = targetIP
         self.phone = phone
         self.dashboard = dashboard
+        self.fallbackSize = fallbackSize
         self.identityProvider = identityProvider
         self.log = log
+        self.negotiated = fallbackSize
     }
 
-    /// 仪表在媒体配置里要求的实际编码尺寸（已按 16 对齐）。
+    /// 仪表在媒体配置里要求的实际编码尺寸（已取偶）。
     var mediaSize: MediaSize {
         condition.lock(); defer { condition.unlock() }
         return negotiated
@@ -89,44 +91,60 @@ final class PxcConnection: @unchecked Sendable {
         return parts.joined(separator: ".")
     }
 
-    struct CaptureConfiguration {
-        let size: MediaSize
-        let reportedFPS: UInt32?
-        let encoder: UInt32
-        let extensionFlag: UInt8
+    /// 仪表下发的采集配置（命令 16）解析结果。
+    struct MediaConfiguration {
+        /// 实际用来编码的尺寸（宽高为偶数，与仪表自报尺寸一致）
+        var size: MediaSize
+        /// 归一化后的编码器：2 = H.264
+        var codec: UInt32
+        /// 解析过程中发现的异常，逐条写日志
+        var notes: [String]
+        /// 原文十六进制，出问题时有据可查
+        var raw: String
     }
 
-    static func captureConfiguration(_ body: Data) throws -> CaptureConfiguration {
-        // The fork accepts older short configurations and unspecified FPS (zero).
-        // Encoding is a peer protocol field, not a proven 0/2-only enumeration.
-        guard body.count >= 4 else { throw TailingError.protocolFailure("仪表媒体配置缺少完整尺寸") }
-        let width = Int(body.uint16LE(0)), height = Int(body.uint16LE(2))
-        guard (240...1920).contains(width), (240...1080).contains(height) else {
-            throw TailingError.protocolFailure("仪表媒体尺寸超出安全范围：\(width)×\(height)")
+    /// 解析仪表下发的采集配置。
+    ///
+    /// 2026-11-28 10:17 春风 5 寸（CFDL16，HUID 6GUFA3270100242）第一轮就死在这里：
+    /// 仪表下发的配置按「宽 u16 / 高 u16 / 帧率 u32 / 编码器 u32」解出来不合法，
+    /// 于是被我们自己拒掉，仪表随即关掉 10921，整条链路结束。
+    ///
+    /// 所以这里不再「不合规就抛错」，而是**读得出就按它给的、读不出就用预设尺寸继续**：
+    /// 仪表本来就知道自己那块屏多大，回一个 16 对齐的预设尺寸，比直接断开更有机会跑通。
+    /// 原文一律写进日志，下次就能看出它到底发的是什么。
+    static func validatedMediaConfiguration(_ body: Data, fallback: MediaSize) throws -> MediaConfiguration {
+        guard body.count >= 8 else {
+            throw TailingError.protocolFailure(CWL("春风媒体配置不完整（只有 {1} 字节）", [String(body.count)]))
         }
-        let reportedFPS = body.count >= 8 ? body.uint32LE(4) : nil
-        let fps = reportedFPS.flatMap { (1...60).contains($0) ? Int($0) : nil } ?? (width == 800 && height == 386 ? 25 : 30)
-        let encoder = body.count >= 12 ? body.uint32LE(8) : 2
-        return CaptureConfiguration(size: MediaSize(width: width & ~1, height: height % 2 == 0 ? height : height + 1, fps: fps),
-            reportedFPS: reportedFPS, encoder: encoder == 0 ? 2 : encoder,
-            extensionFlag: body.count >= 30 ? body[body.startIndex + 29] : 0)
-    }
+        let rawWidth = Int(body.uint16LE(0)), rawHeight = Int(body.uint16LE(2))
+        let rawFPS = Int(body.uint32LE(4))
+        let rawCodec = body.count >= 12 ? body.uint32LE(8) : 0
+        let raw = body.map { String(format: "%02x", $0) }.joined()
+        var notes: [String] = []
 
-    static func validatedMediaSize(_ body: Data) throws -> MediaSize {
-        try captureConfiguration(body).size
+        var width = rawWidth, height = rawHeight
+        if !(240...1920).contains(width) || !(240...1080).contains(height) {
+            notes.append(CWL("仪表报的尺寸 {1}×{2} 不像有效值，按预设 {3}×{4} 继续",
+                [String(rawWidth), String(rawHeight), String(fallback.width), String(fallback.height)]))
+            width = fallback.width; height = fallback.height
+        }
+        var fps = rawFPS
+        if !(1...60).contains(fps) {
+            notes.append(CWL("仪表报的帧率 {1} 不可用，按 {2} 继续", [String(rawFPS), String(fallback.fps)]))
+            fps = fallback.fps
+        }
+        var codec = rawCodec
+        if codec != 0 && codec != 2 {
+            notes.append(CWL("仪表报的编码器 {1} 没见过，按 H.264 处理", [String(rawCodec)]))
+            codec = 2
+        }
+        // H.264 4:2:0 只要求宽高为偶数；不再按 16 对齐，仪表要多少就回多少
+        // （800×386 原样，1024×515 取偶成 1024×516）。
+        return MediaConfiguration(size: MediaSize(width: width - width % 2, height: height + height % 2, fps: fps),
+                                  codec: codec, notes: notes, raw: raw)
     }
 
     func start() throws {
-        if discoversEasyConn {
-            if let endpoint = EasyConnDiscovery.find(expected: targetIP.isEmpty ? nil : targetIP) {
-                targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
-                log("EasyConn mDNS：\(endpoint.address):\(endpoint.port)，\(endpoint.package)")
-            } else {
-                if targetIP.isEmpty { targetIP = Self.gateway(for: localIP) ?? "" }
-                log("EasyConn 未发现 mDNS，尝试用户地址/网关的 10930 完整握手；失败不会视为已找到仪表")
-            }
-            guard !targetIP.isEmpty, targetIP != localIP else { throw TailingError.protocolFailure("未找到仪表地址") }
-        }
         let loaded = try identityProvider()
         condition.lock(); identity = loaded; condition.unlock()
 
@@ -161,8 +179,8 @@ final class PxcConnection: @unchecked Sendable {
             do {
                 let socket = try TailingSocket.create()
                 defer { socket.close() }
-                try socket.connect(localIP: localIP, remoteIP: targetIP, port: probePort, timeout: 3)
-                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": discoveryPackage ?? phone.package])
+                try socket.connect(localIP: localIP, remoteIP: targetIP, port: Port.probe, timeout: 3)
+                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": phone.package])
                 try socket.write(TailingProtocol.control(Command.probe, payload: body))
                 let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 4) }
                 let text = String(data: reply.payload, encoding: .utf8) ?? ""
@@ -317,29 +335,33 @@ final class PxcConnection: @unchecked Sendable {
         switch request.command {
         case Command.configCapture:
             let body = request.payload
-            log("\(dashboard) 媒体配置 command=16，长度=\(body.count)，原始字节=\(body.prefix(64).map { String(format: "%02x", $0) }.joined())")
-            let capture = try Self.captureConfiguration(body)
-            let size = capture.size
-            let width = Int(body.uint16LE(0)), height = Int(body.uint16LE(2))
-            let fps = size.fps, encoder = capture.encoder
-            let ext = capture.extensionFlag
+            let parsed = try Self.validatedMediaConfiguration(body, fallback: fallbackSize)
+            let size = parsed.size
+            let encoder = Int(parsed.codec)
+            let ext = body.count >= 30 ? body[body.startIndex + 29] : 0
             let alignedWidth = size.width, alignedHeight = size.height
+            // 原文先写一行：万一下一轮还是不通，靠这行就能看清仪表到底发的是什么布局。
+            log("\(dashboard) 媒体配置原文 \(body.count) 字节：\(parsed.raw)")
             condition.lock()
-            let changed = configured && (negotiated.width != size.width || negotiated.height != size.height)
+            let changed = configured && negotiated != size
             condition.unlock()
-            guard !changed else { throw TailingError.protocolFailure("仪表会话内媒体尺寸发生变化，请重新连接") }
+            guard !changed else { throw TailingError.protocolFailure("春风会话内媒体尺寸发生变化，请重新连接") }
             var payload = Data()
-            payload.appendLE(encoder)
+            payload.appendLE(UInt32(encoder == 0 ? 2 : encoder))
             payload.appendLE(UInt16(alignedWidth))
             payload.appendLE(UInt16(alignedHeight))
             payload.append(ext)
             try socket.write(TailingProtocol.auxiliary(Command.configCapture + 1, token: request.token, payload: payload))
             condition.lock()
-            negotiated = MediaSize(width: alignedWidth, height: alignedHeight, fps: fps > 0 ? fps : 30)
+            negotiated = MediaSize(width: alignedWidth, height: alignedHeight, fps: size.fps > 0 ? size.fps : 30)
             configured = true
             condition.broadcast()
             condition.unlock()
-            log("\(dashboard) 仪表要求 \(width)×\(height)，原始帧率=\(capture.reportedFPS.map(String.init) ?? "缺省")，帧率参考=\(fps)，回应编码字段=\(encoder) → 回 17（\(alignedWidth)×\(alignedHeight)）")
+            var summary = "\(dashboard) 仪表要求 \(Int(body.uint16LE(0)))×\(Int(body.uint16LE(2)))"
+                + "@\(Int(body.uint32LE(4))) 编码器=\(body.count >= 12 ? Int(body.uint32LE(8)) : 0)"
+                + " → 回 17（\(alignedWidth)×\(alignedHeight)@\(size.fps)）"
+            if !parsed.notes.isEmpty { summary += "；注意：" + parsed.notes.joined(separator: "；") }
+            log(summary)
         case Command.getVersion:
             var payload = Data()
             payload.appendLE(UInt32(3))
@@ -353,15 +375,18 @@ final class PxcConnection: @unchecked Sendable {
             log("\(dashboard) 扩展采集配置 \(request.payload.count) 字节 → 回 97")
         case Command.dataStart:
             condition.lock()
-            guard configured else { condition.unlock(); throw TailingError.protocolFailure("仪表在媒体配置前请求开流") }
+            guard configured else { condition.unlock(); throw TailingError.protocolFailure("春风在媒体配置前请求开流") }
             mediaStarted = true; condition.broadcast(); condition.unlock()
             try socket.write(TailingProtocol.auxiliary(Command.dataStart + 1, token: request.token, payload: Data()))
             log("\(dashboard) 仪表要求开流，已回 113（等待仪表逐帧拉画面）")
         case Command.dataNext:
             condition.lock()
+            let firstPull = !loggedFramePull
+            if firstPull { loggedFramePull = true }
             frameRequested = true
             condition.broadcast()
             condition.unlock()
+            if firstPull { log("\(dashboard) 仪表开始逐帧拉画面") }
         default:
             log(String(format: "\(dashboard) 媒体通道 TCP%d 未命名命令 %d（%d 字节）",
                        Int(port), Int(request.command), request.payload.count))

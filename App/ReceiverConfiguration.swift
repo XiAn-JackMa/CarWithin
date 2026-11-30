@@ -21,7 +21,7 @@ struct ReceiverConfiguration {
     var videoOutputPort: UInt16?
     /// HTTPS (WebCodecs) port; nil disables it. Defaults to the HTTP port + 1.
     var secureVideoOutputPort: UInt16?
-    let deviceID: String
+    var deviceID: String
     /// Experimental CarLife output to a head unit; needs H.264 at or below 1920×1080.
     var carLifeEnabled = false
     /// Head unit IPv4 for CarLife discovery; nil sweeps the local network.
@@ -31,18 +31,14 @@ struct ReceiverConfiguration {
     var zeehoProfile: TailingDisplayProfile = .zeeho62
     var zeehoFrameRate: ZeehoFrameRate = .fps25
     var zeehoVideoMode: ZeehoVideoMode = .transcode
-    /// 新一代 6.2 寸（AE4i Pro+）可单独调的码率与 H.264 档位。
-    var zeehoBitrate: ZeehoBitrate = .auto
-    var zeehoEncodeProfile: ZeehoEncodeProfile = .baseline
     /// 春风仪表（MotoPlay / PXC）：手机监听 10920/10921/10922，向仪表 10930 探测。
     /// 留空表示自动取本机所在网段的网关（仪表热点一般是 .1）。
     var cfmotoAddress: String?
     var cfmotoProfile: CfmotoProfile?
-    var motorcycleProfile: MotorcycleProfile?
-    var motorcycleAddress: String?
-    var eryaVideoPort: UInt16 = 11111
-    var eryaControlPort: UInt16 = 11113
-    var motorcycleBluetoothID: UUID?
+    /// 春风 EasyConn（150SCF / MotoPlay legacy）专用：独立于自带春风的地址/端口/测试图案。
+    var easyConnAddress: String?
+    var easyConnPort: String = "10930"
+    var easyConnTestPattern = false
     var ninebotAddress: String?
     var ninebotMode: NinebotOutput.Mode = .fiveInch
     var tailingAddress: String?
@@ -131,12 +127,24 @@ struct ReceiverConfiguration {
 
     static func persistentDeviceID() -> String {
         if let existing = UserDefaults.standard.string(forKey: "receiverDeviceID") { return existing }
+        let value = freshDeviceID()
+        UserDefaults.standard.set(value, forKey: "receiverDeviceID")
+        return value
+    }
+
+    /// 用一次「换标识重试」成功连上了，就把这个标识持久化：
+    /// 否则下一次启动又会退回那个让 iOS 卡住的旧标识，每轮都要空等一次。
+    static func adoptDeviceID(_ value: String) {
+        guard UserDefaults.standard.string(forKey: "receiverDeviceID") != value else { return }
+        UserDefaults.standard.set(value, forKey: "receiverDeviceID")
+    }
+
+    /// 一次性的配件标识（MAC 形式）。用于验证 iOS 是否按标识缓存了上一次会话状态。
+    static func freshDeviceID() -> String {
         var random = [UInt8](repeating: 0, count: 6)
         _ = SecRandomCopyBytes(kSecRandomDefault, random.count, &random)
         random[0] = (random[0] | 2) & 0xfe
-        let value = random.map { String(format: "%02X", $0) }.joined(separator: ":")
-        UserDefaults.standard.set(value, forKey: "receiverDeviceID")
-        return value
+        return random.map { String(format: "%02X", $0) }.joined(separator: ":")
     }
 
     func validate(requiresLocalAddress: Bool = true, requiresWiFiCredentials: Bool = true) throws {
@@ -176,19 +184,6 @@ struct ReceiverConfiguration {
                   !cfmotoAddress.hasSuffix(".0"), !cfmotoAddress.hasSuffix(".255") else {
                 throw ConfigurationError("请输入春风仪表真实的 IPv4 地址（不能用网段地址 .0 或广播地址 .255），留空则自动取网关 .1。")
             }
-        }
-        if let profile = motorcycleProfile {
-            if profile.transport == .erya && (eryaVideoPort == 0 || eryaControlPort == 0 || eryaVideoPort == eryaControlPort) {
-                throw ConfigurationError(CWL("请输入 1–65535 范围内的不同画面和控制端口。"))
-            }
-            if let ip = motorcycleAddress, !ip.isEmpty {
-                var target = in_addr()
-                guard inet_pton(AF_INET, ip, &target) == 1, ip != address,
-                      !ip.hasPrefix("127."), !ip.hasPrefix("0."), !ip.hasPrefix("169.254."),
-                      UInt32(bigEndian: target.s_addr) < 0xe0000000,
-                      !ip.hasSuffix(".0"), !ip.hasSuffix(".255") else { throw ConfigurationError(CWL("请输入有效的仪表 IPv4 地址。")) }
-            }
-            if profile.transport == .thinkerRide && motorcycleBluetoothID == nil { throw ConfigurationError(CWL("请先扫描并选择仪表蓝牙。")) }
         }
         if let ninebotAddress {
             var target = in_addr()
