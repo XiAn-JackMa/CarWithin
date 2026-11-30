@@ -222,6 +222,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let easyConnStatus = StatusLabel()
     private let easyConnAddressField = UITextField()
     private let easyConnPortField = UITextField()
+    /// 内容缩放（圆形屏安全区）：画面等比缩小、居中留黑边。
+    private let easyConnContentScaleSlider = UISlider()
+    private let easyConnContentScaleLabel = UILabel()
     /// EasyConn 完整日志：可滚动、可选中复制。
     private let easyConnLogView: UITextView = {
         let view = UITextView()
@@ -280,6 +283,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         easyConnLogLines = text.isEmpty ? [] : text.components(separatedBy: "\n")
         easyConnLogView.text = text
     }
+    /// 内容缩放（圆形屏安全区）：拖动即时写入 CfMotoTuning，下一帧画面即生效。
+    @objc private func easyConnContentScaleChanged() {
+        CfMotoTuning.contentScale = Double(easyConnContentScaleSlider.value)
+        updateEasyConnContentScaleLabel()
+    }
+
+    @objc private func easyConnContentScaleSaved() {
+        let pct = Int((CfMotoTuning.contentScale * 100).rounded())
+        appendEasyConnLog("内容缩放改为 \(pct)%（下一帧画面即生效）")
+    }
+
+    private func updateEasyConnContentScaleLabel() {
+        let pct = Int((CfMotoTuning.contentScale * 100).rounded())
+        easyConnContentScaleLabel.text = pct >= 100
+            ? "内容占满画布（100%），圆形屏会裁掉四角"
+            : "内容占画布 \(pct)%，居中、四周留黑边，圆形屏不裁内容"
+        easyConnContentScaleLabel.font = .preferredFont(forTextStyle: .footnote)
+        easyConnContentScaleLabel.textColor = .secondaryLabel
+        easyConnContentScaleLabel.numberOfLines = 0
+    }
+
     /// Sends the log file through the share sheet: at the bike, one tap beats copying text.
     private func shareEasyConnLog() {
         guard let url = receiver.easyConnLogFile else { return }
@@ -2760,6 +2784,12 @@ extension ReceiverViewController {
         easyConnPortField.text = defaults.string(forKey: "easyConnPort") ?? "10930"
         easyConnPortField.keyboardType = .numberPad
         easyConnPortField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
+        easyConnContentScaleSlider.minimumValue = 0.5
+        easyConnContentScaleSlider.maximumValue = 1.0
+        easyConnContentScaleSlider.value = Float(CfMotoTuning.contentScale)
+        easyConnContentScaleSlider.addTarget(self, action: #selector(easyConnContentScaleChanged), for: .valueChanged)
+        easyConnContentScaleSlider.addTarget(self, action: #selector(easyConnContentScaleSaved), for: [.touchUpInside, .touchUpOutside])
+        updateEasyConnContentScaleLabel()
         ninebotAddressField.text = defaults.string(forKey: "ninebotAddress") ?? "192.168.1.1"
         ninebotAddressField.keyboardType = .decimalPad
         ninebotAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
@@ -3735,6 +3765,8 @@ extension ReceiverViewController {
                         },
                         .view(ipHint),
                         .view(sponsorHint),
+                        .control(CWL("内容缩放"), icon: ("arrow.down.right.and.arrow.up.left", .systemTeal), easyConnContentScaleSlider),
+                        .note(easyConnContentScaleLabel),
                         .externalLink(CWL("抖音（获取更新）"), icon: ("heart.fill", .systemRed), detail: CWL("关注修改者")) {
                             UIApplication.shared.open(Self.outputAuthorURL)
                         },
