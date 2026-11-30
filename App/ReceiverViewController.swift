@@ -222,7 +222,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let easyConnStatus = StatusLabel()
     private let easyConnAddressField = UITextField()
     private let easyConnPortField = UITextField()
-    private let easyConnTestPatternSwitch = UISwitch()
     /// EasyConn 完整日志：可滚动、可选中复制。
     private let easyConnLogView: UITextView = {
         let view = UITextView()
@@ -1495,7 +1494,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if outputMode.easyConn {
             config.easyConnAddress = (easyConnAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             config.easyConnPort = (easyConnPortField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            config.easyConnTestPattern = easyConnTestPatternSwitch.isOn
         }
         if let mode = outputMode.ninebotMode {
             config.ninebotAddress = (activeNinebotAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2762,8 +2760,6 @@ extension ReceiverViewController {
         easyConnPortField.text = defaults.string(forKey: "easyConnPort") ?? "10930"
         easyConnPortField.keyboardType = .numberPad
         easyConnPortField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
-        easyConnTestPatternSwitch.isOn = defaults.bool(forKey: "easyConnTestPattern")
-        easyConnTestPatternSwitch.addTarget(self, action: #selector(saveHeadUnitOutput), for: .valueChanged)
         ninebotAddressField.text = defaults.string(forKey: "ninebotAddress") ?? "192.168.1.1"
         ninebotAddressField.keyboardType = .decimalPad
         ninebotAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
@@ -2819,7 +2815,6 @@ extension ReceiverViewController {
         UserDefaults.standard.set(cfmotoAddressField.text ?? "", forKey: "cfmotoAddress")
         UserDefaults.standard.set(easyConnAddressField.text ?? "", forKey: "easyConnAddress")
         UserDefaults.standard.set(easyConnPortField.text ?? "10930", forKey: "easyConnPort")
-        UserDefaults.standard.set(easyConnTestPatternSwitch.isOn, forKey: "easyConnTestPattern")
         UserDefaults.standard.set(ninebotAddressField.text ?? "", forKey: "ninebotAddress")
         UserDefaults.standard.set(ninebot43AddressField.text ?? "", forKey: "ninebot43Address")
         UserDefaults.standard.set(tailingAddressField.text ?? "", forKey: "tailingAddress")
@@ -3738,7 +3733,6 @@ extension ReceiverViewController {
                                 icon: easyConnTestPatternActive ? ("stop.fill", .systemRed) : ("play.fill", .systemGreen)) { [weak self] in
                             self?.toggleEasyConnTestPattern()
                         },
-                        .control(CWL("CarPlay 测试图案"), icon: ("rectangle.grid.3x2", .systemTeal), easyConnTestPatternSwitch),
                         .view(ipHint),
                         .view(sponsorHint),
                         .externalLink(CWL("抖音（获取更新）"), icon: ("heart.fill", .systemRed), detail: CWL("关注修改者")) {
@@ -3754,8 +3748,7 @@ extension ReceiverViewController {
                                 detail: { [weak self] in (self?.showChangelog ?? false) ? CWL("已展开") : CWL("点击展开") }) { [weak self] in
                             self?.showChangelog.toggle()
                         },
-                        .view(Self.contactHintLabel()),
-                        .note(easyConnStatus)
+                        .view(Self.contactHintLabel())
                     ] + (showChangelog ? [Self.changelogNote()] : [])),
                     SettingsSection(CWL("连接状态"), footer: CWL("日志同时写入 Documents/CarWithin-easyconn.log，崩溃或强退都不会丢。车边测试推荐直接「分享日志文件」，可 AirDrop / 微信 / 存到「文件」。"), [
                         .view(easyConnLogView),
