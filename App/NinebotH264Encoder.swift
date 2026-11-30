@@ -103,10 +103,15 @@ final class H264Encoder {
     private var session: VTCompressionSession?
     private let callbackBox = H264CallbackBox()
     private let fps: Int
+    private let quality: Double?
+    private let keyframeSeconds: Double
 
     init(width: Int, height: Int, fps: Int, bitrate: Int, profileLevel: CFString = kVTProfileLevel_H264_Baseline_AutoLevel,
+         quality: Double? = nil, keyframeSeconds: Double = 1.0,
          output: @escaping (Result<H264EncodedFrame, Error>) -> Void) throws {
         self.fps = fps
+        self.quality = quality
+        self.keyframeSeconds = keyframeSeconds
         callbackBox.handler = output
 
         let attributes: [CFString: Any] = [
@@ -151,12 +156,15 @@ final class H264Encoder {
             try set(kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
             try set(kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
             try set(kVTCompressionPropertyKey_ProfileLevel, value: profileLevel)
+            // Best effort: not every encoder honours Quality, and a rejected property must not
+            // cost us the session.
+            if let quality { try? set(kVTCompressionPropertyKey_Quality, value: quality as CFNumber) }
             try set(kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
             try set(kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-            // 关键帧节奏由 MirrorSession 每 0.5 秒强制请求（与官方 iOS 抓包、Android 版一致）；
-            // 这里的 1 秒只是兜底，避免两套计时错开导致每秒 3–4 个关键帧
-            try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, value: fps as CFNumber)
-            try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 1 as CFNumber)
+            // Honour the configured interval: both the frame count and the duration.
+            let intervalFrames = max(1, Int((keyframeSeconds * Double(fps)).rounded()))
+            try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, value: intervalFrames as CFNumber)
+            try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: keyframeSeconds as CFNumber)
             // 硬上限等于平均码率时，每秒一次的关键帧会把预算吃光，紧随其后的帧被丢弃，
             // 表现为每秒卡顿一下。留 1.5 倍余量吸收关键帧峰值。
             let byteLimit = max(1, bitrate * 3 / 2 / 8)

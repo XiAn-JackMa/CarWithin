@@ -411,7 +411,7 @@ final class CfMotoVideoSource: VideoFrameSource, @unchecked Sendable {
                 padEncoder = try H264Encoder(
                     width: canvas.width, height: canvas.height,
                     fps: encoderSettings.frameRate, bitrate: CfMotoTuning.staticPadBitrate,
-                    profileLevel: CfMotoTuning.forceBaseline ? .baseline31 : .mainAuto,
+                    profileLevel: CfMotoTuning.forceBaseline ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Main_AutoLevel,
                     // Bias quantisation directly: a lone keyframe after idle would otherwise ignore
                     // the bitrate target entirely.
                     quality: CfMotoTuning.staticPadQuality,
@@ -1019,7 +1019,7 @@ final class CfMotoVideoSource: VideoFrameSource, @unchecked Sendable {
                 // the lock instead of a local variable captured by the escaping closure.
                 encoder = try H264Encoder(width: canvas.width, height: canvas.height,
                                           fps: settings.frameRate, bitrate: settings.bitrate,
-                                          profileLevel: CfMotoTuning.forceBaseline ? .baseline31 : .mainAuto,
+                                          profileLevel: CfMotoTuning.forceBaseline ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Main_AutoLevel,
                                           keyframeSeconds: settings.keyframeIntervalSeconds) { [weak self] outcome in
                     guard let self else { return }
                     self.lock.lock(); self.encodedResult = outcome; self.lock.unlock()
