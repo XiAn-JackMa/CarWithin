@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Builds the iOS16 EasyConn port on GitHub's macOS runners and uploads an
+# UNSIGNED .ipa. Uses the offline-mfi TEST identity (not a real MFi identity),
+# so the output is for build verification only.
+
+name: build-ipa
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -eux
+          xcodebuild -version
+
+      - name: Convert identity (offline-mfi test cert)
+        run: |
+          set -euo pipefail
+          swift Tools/convert_diplay_identity.swift offline-mfi App/BundledIdentity
+          ls -l App/BundledIdentity
+
+      - name: Generate project
+        run: |
+          set -euo pipefail
+          TDS_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC python3 Tools/generate_project.py
+
+      - name: Build (unsigned)
+        run: |
+          set -euo pipefail
+          # Must use -target (not -scheme): scheme resolves the destination to macOS.
+          # Empty app icon name avoids the "no simulator runtimes" actool failure.
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -target TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ASSETCATALOG_COMPILER_APPICON_NAME="" \
+            SYMROOT="$PWD/build/source" OBJROOT="$PWD/build/source/obj" \
+            | tee build.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euxo pipefail
+          APP=$(find build/source -maxdepth 4 -name '*.app' | head -1)
+          test -n "$APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          rm -rf out/Payload/*.app/_CodeSignature out/Payload/*.app/embedded.mobileprovision || true
+          cd out
+          NAME="CarWithin-ios16-easyconn-run${{ github.run_number }}-unsigned.ipa"
+          zip -qry "$NAME" Payload
+          echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
+          ls -lh "$NAME"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-ios16-easyconn-run${{ github.run_number }}-unsigned
+          path: out/${{ env.IPA_NAME }}
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: warn
